@@ -561,24 +561,37 @@ mod builder {
 #[cfg(feature = "client-proxy-system")]
 #[cfg(target_os = "macos")]
 mod mac {
-    use system_configuration::core_foundation::base::{CFType, TCFType, TCFTypeRef};
-    use system_configuration::core_foundation::dictionary::CFDictionary;
-    use system_configuration::core_foundation::number::CFNumber;
-    use system_configuration::core_foundation::string::{CFString, CFStringRef};
-    use system_configuration::dynamic_store::SCDynamicStoreBuilder;
-    use system_configuration::sys::schema_definitions::{
-        kSCPropNetProxiesHTTPEnable, kSCPropNetProxiesHTTPPort, kSCPropNetProxiesHTTPProxy,
-        kSCPropNetProxiesHTTPSEnable, kSCPropNetProxiesHTTPSPort, kSCPropNetProxiesHTTPSProxy,
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+    use objc2_system_configuration::{
+        kSCDynamicStoreUseSessionKeys, kSCPropNetProxiesHTTPEnable, kSCPropNetProxiesHTTPPort,
+        kSCPropNetProxiesHTTPProxy, kSCPropNetProxiesHTTPSEnable, kSCPropNetProxiesHTTPSPort,
+        kSCPropNetProxiesHTTPSProxy, SCDynamicStore,
     };
 
     pub(super) fn with_system(builder: &mut super::Builder) {
-        let store = SCDynamicStoreBuilder::new("").build();
+        let options = CFDictionary::from_slices(
+            &[unsafe { kSCDynamicStoreUseSessionKeys }],
+            &[CFBoolean::new(false)],
+        );
+        let store = unsafe {
+            SCDynamicStore::with_options(
+                None,
+                &CFString::from_static_str(""),
+                Some(options.as_opaque()),
+                None,
+                core::ptr::null_mut(),
+            )
+        }
+        .unwrap();
 
-        let proxies_map = if let Some(proxies_map) = store.get_proxies() {
+        let proxies_map = if let Some(proxies_map) = SCDynamicStore::proxies(Some(&store)) {
             proxies_map
         } else {
             return;
         };
+
+        let proxies_map =
+            unsafe { CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(proxies_map) };
 
         if builder.http.is_empty() {
             let http_proxy_config = parse_setting_from_dynamic_store(
@@ -608,26 +621,26 @@ mod mac {
 
     fn parse_setting_from_dynamic_store(
         proxies_map: &CFDictionary<CFString, CFType>,
-        enabled_key: CFStringRef,
-        host_key: CFStringRef,
-        port_key: CFStringRef,
+        enabled_key: &CFString,
+        host_key: &CFString,
+        port_key: &CFString,
     ) -> Option<String> {
         let proxy_enabled = proxies_map
-            .find(enabled_key)
-            .and_then(|flag| flag.downcast::<CFNumber>())
-            .and_then(|flag| flag.to_i32())
+            .get(enabled_key)
+            .and_then(|flag| flag.downcast::<CFNumber>().ok())
+            .and_then(|flag| flag.as_i32())
             .unwrap_or(0)
             == 1;
 
         if proxy_enabled {
             let proxy_host = proxies_map
-                .find(host_key)
-                .and_then(|host| host.downcast::<CFString>())
+                .get(host_key)
+                .and_then(|host| host.downcast::<CFString>().ok())
                 .map(|host| host.to_string());
             let proxy_port = proxies_map
-                .find(port_key)
-                .and_then(|port| port.downcast::<CFNumber>())
-                .and_then(|port| port.to_i32());
+                .get(port_key)
+                .and_then(|port| port.downcast::<CFNumber>().ok())
+                .and_then(|port| port.as_i32());
 
             return match (proxy_host, proxy_port) {
                 (Some(proxy_host), Some(proxy_port)) => Some(format!("{proxy_host}:{proxy_port}")),
